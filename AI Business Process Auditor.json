@@ -1,0 +1,271 @@
+{
+  "name": "AI Business Process Auditor",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "/process-audit",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -528,
+        -16
+      ],
+      "id": "51a8447d-7a13-4c1f-a097-f54d1e580013",
+      "name": "Webhook",
+      "webhookId": "3e3f922b-50a0-4f00-9d20-437f3e59adc5"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Analyze this SOP document:\n{{ $json.document_text }}",
+        "messages": {
+          "messageValues": [
+            {
+              "message": "=You are an elite Business Process Automation Consultant.  Analyze the provided Standard Operating Procedure (SOP) document.   Your goal is to identify manual, repetitive steps and propose n8n automation solutions.  For EACH distinct step in the process, return a JSON array of objects with these exact keys: - \"step_name\": Short name of the step (e.g., \"Invoice Data Entry\") - \"current_manual_process\": Brief description of what the human does now. - \"automation_score\": Integer 0-100 (How easy/possible is it to automate?). - \"difficulty\": \"Easy\", \"Medium\", or \"Hard\". - \"time_saved_minutes\": Estimated minutes saved per occurrence. - \"n8n_workflow_suggestion\": A brief description of how to build this in n8n (e.g., \"Use Webhook to receive email, extract attachment, use OCR node, save to Google Sheets\"). - \"risk_if_not_automated\": What goes wrong if a human does this? (e.g., \"Typing errors lead to payment delays\").  Finally, add a \"summary\" object at the end of the array with: - \"total_time_saved_per_occurrence\": Sum of all time_saved_minutes. - \"estimated_annual_savings_hours\": Assume the process happens 5 times a week, 50 weeks a year. Calculate total hours saved. - \"consultant_verdict\": A 2-sentence executive summary of the document's automation potential.  Return ONLY valid JSON. No markdown, no extra text."
+            }
+          ]
+        },
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        -80,
+        -16
+      ],
+      "id": "f6f7bbca-e684-4e12-8a42-5a8a04e919f6",
+      "name": "Basic LLM Chain"
+    },
+    {
+      "parameters": {
+        "model": "llama-3.3-70b-versatile",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [
+        -96,
+        192
+      ],
+      "id": "8d6e1159-b2a6-4b9b-bfba-377cc47a90aa",
+      "name": "Groq Chat Model",
+      "credentials": {
+        "groqApi": {
+          "id": "B0zik9FEixfrsgNP",
+          "name": "Groq account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst binaryData = items[0].binary;\nconst fileKey = Object.keys(binaryData)[0];\nconst fileData = binaryData[fileKey];\n\nlet text = '';\n\n// n8n sometimes stores text files as base64, sometimes as raw binary strings.\n// Let's try the standard base64 decode first.\ntry {\n  text = Buffer.from(fileData.data, 'base64').toString('utf-8');\n  \n  // If the text looks like garbage (contains weird symbols), try raw binary\n  if (text.includes('') || text.match(/[^\\x20-\\x7E]/)) {\n    text = Buffer.from(fileData.data, 'binary').toString('utf-8');\n  }\n} catch (error) {\n  // Fallback if it's already a string\n  text = String(fileData.data);\n}\n\nreturn [{\n  json: {\n    document_text: text,\n    filename: fileData.fileName || 'sop.txt'\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -288,
+        -16
+      ],
+      "id": "62f180eb-87a2-41dc-8057-19bafa176be8",
+      "name": "Code(Document Reader)"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst rawText = items[0].json.text || items[0].json.output || \"\";\n\n// UPDATED REGEX: Looks for an Array [...] OR an Object {...}\nconst match = rawText.match(/(\\[[\\s\\S]*\\]|\\{[\\s\\S]*\\})/);\n\nif (!match) {\n  throw new Error(\"AI did not return valid JSON. Raw output: \" + rawText);\n}\n\n// Clean up any markdown formatting the AI might have added\nlet jsonString = match[0].replace(/```json/g, '').replace(/```/g, '').trim();\nconst data = JSON.parse(jsonString);\n\nlet steps = [];\nlet summary = {};\n\n// Handle both Array and Object formats safely\nif (Array.isArray(data)) {\n  // Find the summary object inside the array\n  const summaryItem = data.find(item => item.summary !== undefined);\n  summary = summaryItem ? summaryItem.summary : {};\n  \n  // Filter out the summary to get just the steps\n  steps = data.filter(item => item.summary === undefined);\n} else {\n  // Fallback if AI returned an object instead of an array\n  steps = data.steps || [];\n  summary = data.summary || {};\n}\n\n// --- FORMAT THE REPORT ---\n// Note: If you renamed your first Code node to 'Document Reader', \n// change $('Code') below to $('Document Reader')\nconst filename = $('Code(Document Reader)').item.json.filename || 'Uploaded Document';\n\nlet htmlReport = `<b>🏢 BUSINESS PROCESS AUDIT REPORT</b>\\n\\n`;\nhtmlReport += `<b>📄 Document:</b> ${filename}\\n\\n`;\n\nhtmlReport += `<b> EXECUTIVE SUMMARY</b>\\n`;\nhtmlReport += `${summary.consultant_verdict || 'Analysis complete.'}\\n\\n`;\nhtmlReport += `⏳ <b>Time Saved per Cycle:</b> ${summary.total_time_saved_per_occurrence || 0} mins\\n`;\nhtmlReport += `📅 <b>Est. Annual Savings:</b> ${summary.estimated_annual_savings_hours || 0} hours\\n\\n`;\n\nhtmlReport += `<b> DETAILED FINDINGS</b>\\n\\n`;\n\nsteps.forEach((step, index) => {\n  htmlReport += `<b>${index + 1}. ${step.step_name}</b>\\n`;\n  htmlReport += `🔴 <b>Manual:</b> ${step.current_manual_process}\\n`;\n  htmlReport += `🟢 <b>Automation Score:</b> ${step.automation_score}% (${step.difficulty})\\n`;\n  htmlReport += `⚙️ <b>n8n Solution:</b> ${step.n8n_workflow_suggestion}\\n`;\n  htmlReport += `⚠️ <b>Risk:</b> ${step.risk_if_not_automated}\\n`;\n  htmlReport += `⏱️ <b>Time Saved:</b> ${step.time_saved_minutes} mins\\n\\n`;\n});\n\nreturn [{ json: { final_report: htmlReport, summary: summary } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        272,
+        -16
+      ],
+      "id": "44414f36-fd10-4b19-9569-7938b0ac7f55",
+      "name": "Code(Report Formatter)"
+    },
+    {
+      "parameters": {
+        "chatId": "547373610",
+        "text": "={{ $json.final_report }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        480,
+        -16
+      ],
+      "id": "7efae28c-65b3-4d45-ad2f-fd706f1bfd9b",
+      "name": "Send a text message",
+      "webhookId": "62ad470a-934d-4492-8881-fead76f00451",
+      "credentials": {
+        "telegramApi": {
+          "id": "EbquUL2GE9AMlZnf",
+          "name": "Telegram account 3"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1NCLLcddPcBl50RCFzyHDcVaSuMDEISZesb11WlaVnic",
+          "mode": "list",
+          "cachedResultName": "SOP_analyzing",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1NCLLcddPcBl50RCFzyHDcVaSuMDEISZesb11WlaVnic/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1NCLLcddPcBl50RCFzyHDcVaSuMDEISZesb11WlaVnic/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Filename": "={{ $('Code(Document Reader)').item.json.filename }}",
+            "Annual_Hours_Saved": "={{ $('Code(Report Formatter)').item.json.summary.estimated_annual_savings_hours }}",
+            "Date": "={{ $now.format('yyyy-MM-dd') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Filename",
+              "displayName": "Filename",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Annual_Hours_Saved",
+              "displayName": "Annual_Hours_Saved",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        688,
+        -16
+      ],
+      "id": "91ff9e87-cfc0-447d-865c-17247918aa11",
+      "name": "Append row in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "wyS0tZZ32tYS3mRH",
+          "name": "Google Sheets OAuth2 API"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Code(Document Reader)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code(Document Reader)": {
+      "main": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Basic LLM Chain": {
+      "main": [
+        [
+          {
+            "node": "Code(Report Formatter)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code(Report Formatter)": {
+      "main": [
+        [
+          {
+            "node": "Send a text message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send a text message": {
+      "main": [
+        [
+          {
+            "node": "Append row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "5df61012-e84e-4a5d-a5f2-5febd754ae4b",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "39a4a1f0941f8176e802c951678e3e557570a3346b85a99517ffefad700c6543"
+  },
+  "nodeGroups": [],
+  "id": "zaNYM44uZx0vFi6d",
+  "tags": []
+}
